@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MoodMirror</title>
+  <style>
+    :root{ --bg:#0b1220; --panel:#121a2b; --card:#0f1730; --text:#e8eefc; --muted:#9bb0d0; --accent:#6aa9ff; }
+    html,body{height:100%}
+    body{margin:0;background:linear-gradient(180deg,#0b1220,#0a1020);color:var(--text);font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,Inter,Helvetica,Arial}
+    .container{max-width:1100px;margin:24px auto;padding:0 16px;display:grid;grid-template-columns:1.1fr .9fr;gap:18px}
+    h1{margin:0 0 12px;font-weight:800;letter-spacing:.3px}
+    .header{grid-column:1/-1;display:flex;align-items:center;gap:12px}
+    .badge{background:#1b2440;border:1px solid #273058;color:var(--muted);padding:4px 10px;border-radius:999px;font-size:12px}
+    .panel{background:var(--panel);border:1px solid #1d2642;border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+    #stage{aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;position:relative}
+    #video{width:100%;height:100%;object-fit:cover;filter:contrast(1.05) saturate(1.1)}
+    #overlay{position:absolute;inset:0}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+    button{background:#1e3563;border:1px solid #2a4c8f;color:#fff;padding:10px 14px;border-radius:10px;font-weight:600;cursor:pointer}
+    button.secondary{background:#1a2240;border-color:#2a335d;color:#d5e1ff}
+    button:disabled{opacity:.6;cursor:not-allowed}
+    .card{background:var(--card);border:1px solid #1a2242;border-radius:12px;padding:14px}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+    .kv{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px dashed #2a365d}
+    .kv:last-child{border-bottom:0}
+    .bar{height:8px;background:#1a2446;border-radius:999px;overflow:hidden}
+    .bar span{display:block;height:100%;background:linear-gradient(90deg,#5aa9ff,#8f7cff);width:0%}
+    .badges{display:flex;flex-wrap:wrap;gap:6px}
+    .tag{font-size:12px;padding:4px 8px;border-radius:999px;background:#1e284b;border:1px solid #2a3560;color:#b9c8e8}
+    .small{font-size:12px;color:var(--muted)}
+    footer{grid-column:1/-1;text-align:center;color:var(--muted);margin:8px 0 24px}
+    @media (max-width:900px){.container{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>🎥 MoodMirror</h1>
+      <span class="badge" id="status">Models: loading…</span>
+    </div>
+
+    <div class="panel" style="padding:14px">
+      <div id="stage">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+      </div>
+      <div class="controls">
+        <button id="start">Start camera</button>
+        <button id="stop" class="secondary" disabled>Stop</button>
+        <button id="snapshot" class="secondary" disabled>Capture</button>
+        <span class="small" id="note">Grant camera permission when prompted.</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3 style="margin:0 0 8px">Session Insights</h3>
+        <div class="kv"><span>Primary emotion</span><strong id="primary">—</strong></div>
+        <div class="kv"><span>Confidence</span><strong id="conf">—</strong></div>
+        <div class="kv"><span>Secondary hint</span><strong id="secondary">—</strong></div>
+        <div style="margin-top:10px"><div class="bar"><span id="bar"></span></div></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Style Report</h3>
+        <div class="kv"><span>Aesthetic score</span><strong id="score">—</strong></div>
+        <div class="kv"><span>Vibe</span><strong id="vibe">—</strong></div>
+        <div class="badges" id="tags"></div>
+      </div>
+    </div>
+
+    <footer class="small">Runs entirely in your browser. No images leave your device.</footer>
+  </div>
+
+  <!-- face-api.js library -->
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <script>
+    const els = {
+      status: document.getElementById('status'), video: document.getElementById('video'), overlay: document.getElementById('overlay'),
+      start: document.getElementById('start'), stop: document.getElementById('stop'), snap: document.getElementById('snapshot'), note: document.getElementById('note'),
+      primary: document.getElementById('primary'), conf: document.getElementById('conf'), secondary: document.getElementById('secondary'),
+      bar: document.getElementById('bar'), score: document.getElementById('score'), vibe: document.getElementById('vibe'), tags: document.getElementById('tags')
+    };
+
+    let stream=null, anim=null, detections=null;
+
+    function pickVibe(e){
+      const map={happy:['Relaxed','Playful','Upbeat'],neutral:['Calm','Focused'],surprised:['Curious'],sad:['Reflective'],angry:['Intense'],disgusted:['Unimpressed'],fearful:['Tense']};
+      return (map[e]||['Neutral'])[0];
+    }
+    function tagsFor(e){
+      const t={happy:['#Positive','#Smile'],neutral:['#Neutral','#SimpleLook'],surprised:['#Curious'],sad:['#NeedRest'],angry:['#DeepBreath'],disgusted:['#Hmm'],fearful:['#YouGotThis']};
+      return (t[e]||['#MoodMirror']);
+    }
+
+    async function loadModels(){
+      // Model weights hosted via jsDelivr (versioned)
+      const url = 'https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/weights';
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(url),
+        faceapi.nets.faceExpressionNet.loadFromUri(url)
+      ]);
+    }
+
+    function draw(){
+      const {video, overlay}=els; const ctx=overlay.getContext('2d');
+      overlay.width=video.videoWidth; overlay.height=video.videoHeight;
+      ctx.clearRect(0,0,overlay.width,overlay.height);
+      if(!detections) return;
+      faceapi.draw.drawDetections(overlay, detections);
+    }
+
+    function updateInsights(expr){
+      const entries=Object.entries(expr || {});
+      if(entries.length===0){
+        els.primary.textContent='—'; els.conf.textContent='—'; els.secondary.textContent='—';
+        els.bar.style.width='0%'; els.tags.innerHTML=''; els.vibe.textContent='—'; els.score.textContent='—';
+        return;
+      }
+      entries.sort((a,b)=>b[1]-a[1]);
+      const [primary, pScore] = entries[0];
+      const secondary = entries[1]?.[0] || '—';
+      els.primary.textContent = primary;
+      els.conf.textContent = Math.round(pScore*100)+'%';
+      els.secondary.textContent = secondary;
+      els.bar.style.width = Math.round(pScore*100)+'%';
+      const aesthetic = (50 + Math.round(pScore*50));
+      els.score.textContent = (aesthetic/10).toFixed(1) + ' / 10';
+      els.vibe.textContent = pickVibe(primary);
+      els.tags.innerHTML = tagsFor(primary).map(t=>`<span class="tag">${t}</span>`).join('');
+    }
+
+    async function loop(){
+      anim = requestAnimationFrame(loop);
+      if(!stream) return;
+      try{
+        detections = await faceapi
+          .detectSingleFace(els.video, new faceapi.TinyFaceDetectorOptions())
+          .withFaceExpressions();
+        if(detections){ updateInsights(detections.expressions); }
+        draw();
+      }catch(err){ console.error(err); }
+    }
+
+    async function start(){
+      try{
+        els.start.disabled=true; els.stop.disabled=false; els.snap.disabled=false;
+        // Needs HTTPS or localhost
+        stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}, audio:false});
+        els.video.srcObject = stream;
+        await els.video.play().catch(()=>{});
+        loop();
+      }catch(err){
+        console.error(err);
+        els.note.textContent = 'Camera error: ' + (err.name||'') + ' ' + (err.message||'') + ' (use HTTPS/localhost and allow permission).';
+        els.start.disabled=false; els.stop.disabled=true; els.snap.disabled=true;
+      }
+    }
+
+    function stop(){
+      if(anim) cancelAnimationFrame(anim);
+      if(stream){ stream.getTracks().forEach(t=>t.stop()); }
+      stream=null; detections=null; els.start.disabled=false; els.stop.disabled=true; els.snap.disabled=true; updateInsights({});
+      const ctx=els.overlay.getContext('2d'); ctx.clearRect(0,0,els.overlay.width,els.overlay.height);
+    }
+
+    function snapshot(){
+      const c=document.createElement('canvas');
+      c.width=els.overlay.width; c.height=els.overlay.height; const ctx=c.getContext('2d');
+      ctx.drawImage(els.video,0,0,c.width,c.height); ctx.drawImage(els.overlay,0,0);
+      const a=document.createElement('a'); a.download='moodmirror.png'; a.href=c.toDataURL('image/png'); a.click();
+    }
+
+    (async()=>{
+      els.status.textContent='Models: loading…';
+      await loadModels();
+      els.status.textContent='Ready';
+      els.start.addEventListener('click', start);
+      els.stop.addEventListener('click', stop);
+      els.snap.addEventListener('click', snapshot);
+      try{ const p = await navigator.permissions?.query({name:'camera'}); if(p && p.state==='granted') start(); }catch(e){}
+    })();
+  </script>
+</body>
+</html>
